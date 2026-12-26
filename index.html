@@ -209,7 +209,7 @@ const SETS=3,LOW=10,HIGH=11;               // his routine: 3 sets of 10, then 3 
 // One document per day. A day holds the whole machine list in order; `done` marks what he did that day,
 // and the weights, reps, stars and notes of the newest day carry into the next one.
 const LS='gymlog.v1';
-let S={workouts:{},unit:'lb',rest:90};
+let S={workouts:{},unit:'lb',rest:90,lastBackup:0}; // lastBackup: when a backup file was last saved
 let tab='log',editId=null,progEx=null,openHist=null,openRow=null,draft=null;
 let restEnd=0,restOver=0,dirty=false;
 try{const raw=JSON.parse(localStorage.getItem(LS)||'null');if(raw&&raw.workouts)S=Object.assign(S,raw);else S.workouts.start=START}catch(e){}
@@ -325,6 +325,8 @@ function weekCard(){
 function viewLog(){
   const w=current(),editing=!!editId,n=doneCount(w);
   let h=editing?'':weekCard();
+  const nb=notBackedUp();
+  if(!editing&&nb>=3)h+=`<section class="card"><div class="small">${nb} gym days aren't backed up. They're saved only on this phone.</div><button class="btn" type="button" data-act="backup">Back up to Files</button></section>`;
   if(editing)h+=`<section class="card"><p class="eyebrow">Editing a past day</p>
     <div class="row"><input class="field grow" id="wdate" type="date" value="${esc(w.date)}" aria-label="Date of this gym day"><button class="btn" type="button" data-act="done-edit">Done</button></div></section>`;
   h+=`<section class="card list"><div class="row" style="padding:2px 2px 4px"><div class="grow"><h2>${editing?esc(longD(w.date)):'Today, '+esc(shortD(w.date))}</h2>
@@ -425,7 +427,8 @@ function viewProgress(){
     <div class="row"><span class="grow">Weight unit</span><div class="seg">${['lb','kg'].map(u=>`<button type="button" data-act="unit" data-v="${u}" aria-pressed="${S.unit===u}">${u}</button>`).join('')}</div></div>
     <div class="row"><label class="grow" for="restsel">Rest timer</label><select class="field" id="restsel" style="width:auto;min-width:112px">${RESTS.map(r=>`<option value="${r}"${S.rest===r?' selected':''}>${r?mmss(r):'Off'}</option>`).join('')}</select></div></section>
     <section class="card"><h2>Backup</h2>
-    <div class="muted small">Your log is saved only on this phone, in this browser. Save a backup now and then, and restore it if you change phones.</div>
+    <div class="muted small">Your log is saved only on this phone. A backup is a file: tap Save a backup, then choose Save to Files. Restore reads that file back, on this phone or a new one.</div>
+    <div class="small"><b>${S.lastBackup?'Last backup '+esc(longD(ymd(new Date(S.lastBackup)))):'No backup saved yet'}</b>${notBackedUp()?' · '+notBackedUp()+(notBackedUp()===1?' gym day':' gym days')+' since':''}</div>
     <div class="row"><button class="btn grow" type="button" data-act="backup">Save a backup</button><button class="btn grow" type="button" data-act="restore">Restore</button></div>
     <div class="muted small">On iPhone: open this page in Safari, tap Share, then Add to Home Screen. It opens like an app, works without signal, and Safari won't clear the log.</div></section>`;
   return h;
@@ -496,17 +499,25 @@ document.addEventListener('click',ev=>{
     case 'copy':{const src=S.workouts[id];if(!src)break;const text=asText(src);
       (navigator.clipboard?navigator.clipboard.writeText(text):Promise.reject()).then(()=>toast('Copied')).catch(()=>toast('Copying is blocked here'));break}
     case 'unit':S.unit=b.dataset.v;persistLocal();render();break;
-    case 'backup':{const name='gym-log-backup-'+today()+'.json';
-      const file=new File([JSON.stringify({app:'gym-log',saved:new Date().toISOString(),unit:S.unit,rest:S.rest,workouts:S.workouts},null,1)],name,{type:'application/json'});
-      if(navigator.canShare&&navigator.canShare({files:[file]})){navigator.share({files:[file],title:'Gym log backup'}).catch(()=>{});break}
-      const a=document.createElement('a'),url=URL.createObjectURL(file);a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
-      setTimeout(()=>URL.revokeObjectURL(url),2000);toast('Backup saved to your downloads');break}
+    case 'backup':backup();break;
     case 'restore':$('restore').click();break;
     case 'rest-start':if(S.rest){restEnd=Date.now()+S.rest*1000;restOver=0;tick()}break;
     case 'rest-add':restEnd=Math.max(restEnd,Date.now())+15000;restOver=0;tick();break;
     case 'rest-skip':restEnd=0;restOver=0;tick();break;
   }
 });
+// A web page can't write into the Files app by itself, so a backup is a file he saves there:
+// on iPhone the share sheet opens and he picks Save to Files.
+function backup(){
+  const name='gym-log-backup-'+today()+'.json';
+  const file=new File([JSON.stringify({app:'gym-log',saved:new Date().toISOString(),unit:S.unit,rest:S.rest,workouts:S.workouts},null,1)],name,{type:'application/json'});
+  const saved=t=>{S.lastBackup=Date.now();persistLocal();render();toast(t)};
+  if(navigator.canShare&&navigator.canShare({files:[file]})){navigator.share({files:[file],title:'Gym log backup'}).then(()=>saved('Backup saved')).catch(()=>{});return}
+  const a=document.createElement('a'),url=URL.createObjectURL(file);a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);saved('Backup saved to your downloads');
+}
+// gym days changed since the last backup (the built-in starting day doesn't count)
+const notBackedUp=()=>all().filter(w=>doneCount(w)&&(w.updated||0)>Math.max(S.lastBackup||0,1)).length;
 // A restore merges: a day in the file replaces the same day here only if the file's copy is at least as new.
 $('restore').addEventListener('change',async ev=>{
   const f=ev.target.files[0];ev.target.value='';if(!f)return;
