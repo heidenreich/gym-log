@@ -182,8 +182,8 @@ const START={id:'start',date:'2026-12-01',startedAt:0,updated:1,exercises:[
   m('Triceps press',127.5,10,1),m('Triceps extension',80,10,1),m('Dependent curl',65,11,1),m('Biceps curl',90,10,1),
   m('Back extension',157.5,11),m('Rear deltoid',60,11),m('Lat pulldown',125,10,1),m('Chest press',97.5,11,1),
   m('Pec fly',80,10,1,1),m('Shoulder press',52.5,11),m('Seated row',107.5,10,1,1),
-  m('Ab crunch',130,11,1,0,'Clean this up to use more abs. Re-evaluate weight, 95?'),m('Leg press',140,11),
-  m('Leg press, wide',177.5,10),m('Leg press, narrow',172.5,10),m('Leg extension',90,11),m('Ab twist',135,10)]};
+  m('Ab crunch',130,11,1,0,'Clean this up to use more abs. Re-evaluate weight, 95?'),
+  m('Leg press, wide',180,10),m('Leg press, narrow',175,10),m('Leg extension',90,11),m('Ab twist',135,10)]};
 const GROUPS=['Arms','Back','Chest','Shoulders','Core','Legs','Other'];
 // a machine's muscle group is guessed from its name unless he picks one
 function guessGroup(name){
@@ -202,14 +202,15 @@ function grouped(w){ // groups in the order they first appear in his list, each 
 }
 function neighbor(w,i,dir){const g=groupOf(w.exercises[i]);for(let j=i+dir;j>=0&&j<w.exercises.length;j+=dir)if(groupOf(w.exercises[j])===g)return j;return -1}
 const RESTS=[0,15,30,45,60,75,90,105,120]; // rest timer lengths in seconds; 0 is off
-const STEP=2.5;                            // one tap of the weight buttons, and one increase
-const SETS=3,LOW=10,HIGH=11;               // his routine: 3 sets of 10, then 3 sets of 11, then add STEP and go back to 10
+const STEP=2.5,STEPS={Legs:5};             // one tap of the weight buttons, and one increase: 2.5 lb, or 5 lb for leg machines
+const stepOf=e=>STEPS[groupOf(e)]||STEP;
+const SETS=3,LOW=10,HIGH=11;               // his routine: 3 sets of 10, then 3 sets of 11, then add a step and go back to 10
 
 // ---------- state ----------
 // One document per day. A day holds the whole machine list in order; `done` marks what he did that day,
 // and the weights, reps, stars and notes of the newest day carry into the next one.
 const LS='gymlog.v1';
-let S={workouts:{},unit:'lb',rest:90,lastBackup:0}; // lastBackup: when a backup file was last saved
+let S={workouts:{},unit:'lb',rest:90,lastBackup:0,retired:[],v:1}; // lastBackup: when a backup file was last saved; retired: machines taken off the list for good; v: saved-data version
 let tab='log',editId=null,progEx=null,openHist=null,openRow=null,draft=null;
 let restEnd=0,restOver=0,dirty=false;
 try{const raw=JSON.parse(localStorage.getItem(LS)||'null');if(raw&&raw.workouts)S=Object.assign(S,raw);else S.workouts.start=START}catch(e){}
@@ -251,17 +252,17 @@ const doneCount=w=>w.exercises.filter(isDone).length;
 const byNewest=(a,b)=>b.date.localeCompare(a.date)||(b.updated||0)-(a.updated||0);
 const logged=()=>all().filter(w=>doneCount(w)).sort(byNewest);          // days with at least one machine ticked
 const latest=()=>all().filter(w=>w.exercises.length).sort(byNewest)[0]; // where the next day's list comes from
-// What a machine shows next time. A star is his call that he is ready: the weight goes up one STEP and reps go back to LOW.
+// What a machine shows next time. A star is his call that he is ready: the weight goes up one step (stepOf) and reps go back to LOW.
 // Otherwise a machine he ticked off on the low reps moves to the high reps, and anything else stays put.
 function nextStep(e){
   const s=e.sets[0],w=s.w??null,r=s.r??null;
   if(w==null)return {w,r};
-  if(e.star)return {w:Math.round((w+STEP)*100)/100,r:LOW,up:true};
+  if(e.star)return {w:Math.round((w+stepOf(e))*100)/100,r:LOW,up:true};
   if(isDone(e)&&(r||LOW)<HIGH)return {w,r:(r||LOW)+1};
   return {w,r};
 }
 function makeDay(id,date,base,advance){
-  const src=base?base.exercises:[];
+  const src=(base?base.exercises:[]).filter(e=>!S.retired.includes(key(e.name))); // a retired machine never carries into a new day
   return {id,date,startedAt:Date.now(),exercises:src.map(e=>{
     const n=advance?nextStep(e):{w:e.sets[0].w??null,r:e.sets[0].r??null};
     const out={name:e.name,setup:e.setup||'',star:n.up?false:!!e.star,sets:[{w:n.w,r:n.r,done:false}]};
@@ -346,9 +347,9 @@ function viewLog(){
       <input id="w-${i}" inputmode="decimal" autocomplete="off" value="${esc(fmtN(s.w))}" placeholder="–" aria-label="${esc(e.name)} weight">
       <input id="r-${i}" inputmode="numeric" autocomplete="off" value="${esc(fmtN(s.r))}" placeholder="–" aria-label="${esc(e.name)} reps">`;
     if(!editing&&s.w!=null&&(done||e.star))h+=`<div class="next"><span>Next time <b>${esc(fmtN(nx.w))} ${S.unit} · ${SETS}×${esc(fmtN(nx.r||LOW))}</b></span>
-        <button class="btn sm${e.star?' on':''}" type="button" data-act="star" data-e="${i}" aria-pressed="${e.star}">${e.star?'★ Going up':'☆ Go up '+STEP}</button></div>`;
+        <button class="btn sm${e.star?' on':''}" type="button" data-act="star" data-e="${i}" aria-pressed="${e.star}">${e.star?'★ Going up':'☆ Go up '+stepOf(e)}</button></div>`;
     if(open)h+=`<div class="more">
-        <div class="row"><button class="btn sm" type="button" data-act="dec" data-e="${i}">− ${STEP} ${S.unit}</button><button class="btn sm" type="button" data-act="inc" data-e="${i}">+ ${STEP} ${S.unit}</button><button class="btn sm${e.star?' on':''}" type="button" data-act="star" data-e="${i}" aria-pressed="${e.star}">${e.star?'★ Going up':'☆ Go up'}</button></div>
+        <div class="row"><button class="btn sm" type="button" data-act="dec" data-e="${i}">− ${stepOf(e)} ${S.unit}</button><button class="btn sm" type="button" data-act="inc" data-e="${i}">+ ${stepOf(e)} ${S.unit}</button><button class="btn sm${e.star?' on':''}" type="button" data-act="star" data-e="${i}" aria-pressed="${e.star}">${e.star?'★ Going up':'☆ Go up'}</button></div>
         <input class="field" id="n-${i}" value="${esc(e.setup)}" placeholder="Note: seat, form, what to try" autocomplete="off" maxlength="200" aria-label="Note for ${esc(e.name)}">
         <div class="row" style="flex-wrap:nowrap"><label class="small muted" for="g-${i}" style="white-space:nowrap">Muscle group</label><select class="field" id="g-${i}">${GROUPS.map(g=>`<option${g===groupOf(e)?' selected':''}>${g}</option>`).join('')}</select></div>
         <div class="row"><button class="btn sm ghost" type="button" data-act="up" data-e="${i}"${neighbor(w,i,-1)<0?' disabled':''}>Move up</button><button class="btn sm ghost" type="button" data-act="down" data-e="${i}"${neighbor(w,i,1)<0?' disabled':''}>Move down</button><button class="btn sm ghost danger" type="button" data-act="del-m" data-e="${i}" data-arm="0">Remove</button></div></div>`;
@@ -361,7 +362,7 @@ function viewLog(){
   h+=`</section>
     <section class="card"><label class="eyebrow" for="newex">Add a machine</label>
     <div class="row" style="flex-wrap:nowrap"><input class="field grow" id="newex" list="exlist" placeholder="Hip abduction, Calf raise…" autocomplete="off" maxlength="60"><button class="btn" type="button" data-act="add-m">Add</button></div>
-    <div class="small muted">Tick a machine on ${SETS} sets of ${LOW} and next time it shows ${SETS} sets of ${HIGH}. When you're ready for more weight, tap Go up: next time it's ${STEP} ${S.unit} heavier and back to ${LOW}. Tap a machine's name to change its weight or muscle group, add a note, or move or remove it.</div></section>`;
+    <div class="small muted">Tick a machine on ${SETS} sets of ${LOW} and next time it shows ${SETS} sets of ${HIGH}. When you're ready for more weight, tap Go up: next time it's ${STEP} ${S.unit} heavier (${STEPS.Legs} ${S.unit} for legs) and back to ${LOW}. Tap a machine's name to change its weight or muscle group, add a note, or move or remove it.</div></section>`;
   return h;
 }
 function viewHistory(){
@@ -466,6 +467,7 @@ function addMachine(){
   if(w.exercises.some(e=>key(e.name)===key(raw))){toast('That machine is already on the list');return}
   const known=[...all().flatMap(x=>x.exercises.map(e=>e.name)),...CATALOG].find(n=>key(n)===key(raw))||raw;
   const last=sessions(known)[0];
+  S.retired=S.retired.filter(k=>k!==key(known)); // adding a retired machine back brings it back for good
   w.exercises.push({name:known,setup:last?last.e.setup:'',star:false,sets:[{w:last?last.sets[0].w:null,r:last?last.sets[0].r:null,done:false}]});
   save(w);render();
 }
@@ -486,7 +488,7 @@ document.addEventListener('click',ev=>{
   switch(act){
     case 'check':{const s=e.sets[0];s.done=!s.done;save(w);render();break}
     case 'open':openRow=openRow===key(e.name)?null:key(e.name);render();break;
-    case 'inc':case 'dec':{const s=e.sets[0];s.w=Math.max(0,Math.round(((s.w||0)+(act==='inc'?STEP:-STEP))*100)/100);save(w);render();break}
+    case 'inc':case 'dec':{const s=e.sets[0];s.w=Math.max(0,Math.round(((s.w||0)+(act==='inc'?1:-1)*stepOf(e))*100)/100);save(w);render();break}
     case 'star':e.star=!e.star;save(w);render();break;
     case 'up':case 'down':{const j=neighbor(w,i,act==='up'?-1:1);if(j<0)break;w.exercises.splice(j,0,w.exercises.splice(i,1)[0]);save(w);render();break}
     case 'del-m':if(armed(b,'Tap again to remove')){w.exercises.splice(i,1);openRow=null;save(w);render()}break;
@@ -542,7 +544,20 @@ setInterval(tick,250);
 
 // ---------- boot ----------
 if(!RESTS.includes(S.rest))S.rest=90;
+if(!Array.isArray(S.retired))S.retired=[];
 for(const id of Object.keys(S.workouts))S.workouts[id]=Object.assign(normalize(S.workouts[id]),{id});
+// One-time changes to a log saved by an earlier version of the app.
+if((S.v||1)<2){
+  // The plain Leg press is off the list; the wide and narrow ones stay. Days where he did it keep it in History.
+  if(!S.retired.includes('leg press'))S.retired.push('leg press');
+  // Leg machines go up 5 lb at a time. These two had their next step worked out with 2.5 lb, so move them to the 5 lb step.
+  const fix={'leg press, wide':[177.5,180],'leg press, narrow':[172.5,175]};
+  for(const w of all()){
+    w.exercises=w.exercises.filter(e=>key(e.name)!=='leg press'||isDone(e));
+    for(const e of w.exercises){const f=fix[key(e.name)];if(f&&!isDone(e)&&e.sets[0].w===f[0])e.sets[0].w=f[1]}
+  }
+  S.v=2;persistLocal();
+}
 render();
 // the service worker keeps a copy of the page so it opens with no signal
 if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});

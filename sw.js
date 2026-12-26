@@ -1,5 +1,5 @@
 // Keeps a copy of the app so it opens at the gym with no signal.
-const CACHE = 'gym-log-v1';
+const CACHE = 'gym-log-v2';
 
 self.addEventListener('install', event => {
   self.skipWaiting();
