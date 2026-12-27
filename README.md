@@ -4,7 +4,7 @@ A phone-first checklist for machine workouts, made to replace a note in the iPho
 
 - One list of machines, grouped by muscle group, with the current weight and reps for each.
 - Tick a machine when it's done today. Next time it moves a step: 3 sets of 10, then 3 sets of 11.
-- Tap **Go up** on a machine when you're ready for more weight. Next time it's 2.5 lb heavier and back to 3 sets of 10.
+- Tap **Go up** on a machine when you're ready for more weight. Next time it's 2.5 lb heavier (5 lb for leg machines) and back to 3 sets of 10.
 - Past gym days are listed by month, and each machine has a weight chart.
 - A rest timer in 15-second steps up to 2 minutes.
 

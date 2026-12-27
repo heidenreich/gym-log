@@ -14,7 +14,8 @@
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- The fonts load without holding up the page: on a weak signal the list shows at once in the phone's own font. -->
+<link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800&family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <style>
 /* Layout idea: one thumb-reach column that reads like his checklist, one line per machine, with big condensed numerals for the weights. */
 :root{
@@ -212,6 +213,7 @@ const SETS=3,LOW=10,HIGH=11;               // his routine: 3 sets of 10, then 3 
 const LS='gymlog.v1';
 let S={workouts:{},unit:'lb',rest:90,lastBackup:0,retired:[],v:1}; // lastBackup: when a backup file was last saved; retired: machines taken off the list for good; v: saved-data version
 let tab='log',editId=null,progEx=null,openHist=null,openRow=null,draft=null;
+let fresh=null,pastDate='',shownDay=''; // fresh: a past day being added, not saved until he changes it; shownDay: the date the screen was last drawn for
 let restEnd=0,restOver=0,dirty=false;
 try{const raw=JSON.parse(localStorage.getItem(LS)||'null');if(raw&&raw.workouts)S=Object.assign(S,raw);else S.workouts.start=START}catch(e){}
 function persistLocal(){try{localStorage.setItem(LS,JSON.stringify(S))}catch(e){}}
@@ -237,6 +239,7 @@ const heavier=(a,b)=>((a.w||0)-(b.w||0))||((a.r||0)-(b.r||0)); // rank by weight
 function normalize(w){
   w=JSON.parse(JSON.stringify(w));
   w.date=/^\d{4}-\d{2}-\d{2}$/.test(w.date)?w.date:today();
+  w.updated=+w.updated||0;
   w.exercises=(Array.isArray(w.exercises)?w.exercises:[]).map(e=>{
     const sets=(Array.isArray(e&&e.sets)?e.sets:[]).map(s=>({w:numOrNull(s&&s.w),r:numOrNull(s&&s.r),done:!!(s&&s.done)}));
     if(!sets.length)sets.push({w:null,r:null,done:false});
@@ -251,7 +254,6 @@ const isDone=e=>e.sets.some(s=>s.done);
 const doneCount=w=>w.exercises.filter(isDone).length;
 const byNewest=(a,b)=>b.date.localeCompare(a.date)||(b.updated||0)-(a.updated||0);
 const logged=()=>all().filter(w=>doneCount(w)).sort(byNewest);          // days with at least one machine ticked
-const latest=()=>all().filter(w=>w.exercises.length).sort(byNewest)[0]; // where the next day's list comes from
 // What a machine shows next time. A star is his call that he is ready: the weight goes up one step (stepOf) and reps go back to LOW.
 // Otherwise a machine he ticked off on the low reps moves to the high reps, and anything else stays put.
 function nextStep(e){
@@ -270,11 +272,19 @@ function makeDay(id,date,base,advance){
     return out;
   })};
 }
-function current(){ // the day on screen: one being edited, else today's, else an unsaved copy of the newest list
-  if(editId&&S.workouts[editId])return S.workouts[editId];
+// The list for a day that doesn't exist yet. It comes from the newest saved day BEFORE that date, moved on one step,
+// so a day added in between gets the same list Today would have shown then, and a day dated in the future is never a source.
+function listFor(id,date){
+  const have=all().filter(w=>w.exercises.length).sort(byNewest),before=have.find(w=>w.date<date);
+  if(before)return makeDay(id,date,before,true);
+  const oldest=have[have.length-1];                       // nothing earlier: copy the oldest list as it stands
+  return makeDay(id,date,oldest||START,!oldest&&date>START.date); // nothing saved at all: start again from the built-in list
+}
+function current(){ // the day on screen: one being edited or added, else today's, else an unsaved list for today
+  if(editId){if(S.workouts[editId])return S.workouts[editId];if(fresh&&fresh.id===editId)return fresh}
   editId=null;const t=today();
   const tw=all().filter(w=>w.date===t).sort(byNewest)[0];if(tw)return tw;
-  if(!draft||draft.date!==t)draft=makeDay(S.workouts['d-'+t]?uid():'d-'+t,t,latest(),true);
+  if(!draft||draft.date!==t)draft=listFor(S.workouts['d-'+t]?uid():'d-'+t,t);
   return draft;
 }
 function sessions(name,exceptId){ // days this machine was done, newest first
@@ -289,7 +299,7 @@ function bestSet(name,exceptId){let b=null;for(const s of sessions(name,exceptId
 // Everything lives in this browser's storage on this phone. There is no account and no server.
 let askedPersist=false;
 function save(w){
-  if(!S.workouts[w.id]){S.workouts[w.id]=w;if(w===draft)draft=null}
+  if(!S.workouts[w.id]){S.workouts[w.id]=w;if(w===draft)draft=null;if(w===fresh)fresh=null}
   w.updated=Date.now();persistLocal();
   if(!askedPersist&&navigator.storage&&navigator.storage.persist){askedPersist=true;navigator.storage.persist().catch(()=>{})} // ask the browser not to clear the log
 }
@@ -328,8 +338,10 @@ function viewLog(){
   let h=editing?'':weekCard();
   const nb=notBackedUp();
   if(!editing&&nb>=3)h+=`<section class="card"><div class="small">${nb} gym days aren't backed up. They're saved only on this phone.</div><button class="btn" type="button" data-act="backup">Back up to Files</button></section>`;
-  if(editing)h+=`<section class="card"><p class="eyebrow">Editing a past day</p>
-    <div class="row"><input class="field grow" id="wdate" type="date" value="${esc(w.date)}" aria-label="Date of this gym day"><button class="btn" type="button" data-act="done-edit">Done</button></div></section>`;
+  if(editing&&w===fresh)h+=`<section class="card"><p class="eyebrow">Adding a past day</p>
+    <div class="row"><div class="grow">Tick what you did on ${esc(longD(w.date))}. The day is saved with your first tick.</div><button class="btn" type="button" data-act="done-edit">Done</button></div></section>`;
+  else if(editing)h+=`<section class="card"><p class="eyebrow">Editing a past day</p>
+    <div class="row"><input class="field grow" id="wdate" type="date" max="${today()}" value="${esc(w.date)}" aria-label="Date of this gym day"><button class="btn" type="button" data-act="done-edit">Done</button></div></section>`;
   h+=`<section class="card list"><div class="row" style="padding:2px 2px 4px"><div class="grow"><h2>${editing?esc(longD(w.date)):'Today, '+esc(shortD(w.date))}</h2>
       <div class="small muted">${n} of ${w.exercises.length} done</div></div>
       ${S.rest?`<button class="btn sm" type="button" data-act="rest-start">Rest ${mmss(S.rest)}</button>`:''}</div>`;
@@ -366,8 +378,10 @@ function viewLog(){
   return h;
 }
 function viewHistory(){
-  const days=logged();
-  let h=`<button class="btn" type="button" data-act="add-past">Add a past day</button>`;
+  const days=all().filter(w=>doneCount(w)||w.date!==today()).sort(byNewest); // today with nothing ticked is just the list, not a day
+  const yd=new Date();yd.setDate(yd.getDate()-1);
+  let h=`<section class="card"><label class="eyebrow" for="pastdate">Add a past day</label>
+    <div class="row" style="flex-wrap:nowrap"><input class="field grow" id="pastdate" type="date" max="${today()}" value="${esc(pastDate||ymd(yd))}"><button class="btn" type="button" data-act="add-past">Add</button></div></section>`;
   if(!days.length)return `<section class="card"><h2>No gym days yet</h2><div class="muted">A day shows up here as soon as one machine is ticked off on the Today tab.</div></section>`+h;
   let cur='';
   for(const w of days){
@@ -376,7 +390,7 @@ function viewHistory(){
     const open=openHist===w.id;
     h+=`<article class="hitem"><button class="hhead" type="button" data-act="toggle" data-id="${esc(w.id)}" aria-expanded="${open}">
       <div class="hdate"><span>${DOW[d.getDay()]}</span><b class="num">${d.getDate()}</b></div>
-      <div class="grow"><strong>${did.length} ${did.length===1?'machine':'machines'}</strong><span class="small muted">${esc([...new Set(did.map(groupOf))].join(', '))}</span></div></button>`;
+      <div class="grow"><strong>${did.length?did.length+(did.length===1?' machine':' machines'):'No machines ticked'}</strong><span class="small muted">${did.length?esc([...new Set(did.map(groupOf))].join(', ')):'Changes to the list only'}</span></div></button>`;
     if(open){h+=`<div class="hbody">`;
       for(const e of did){h+=`<div class="exline"><b>${esc(e.name)}</b><span>${esc(e.sets.filter(s=>s.done).map(s=>setText(s,true)).join(', '))}${e.star?' <i class="star">★</i>':''}</span></div>`;
         if(e.setup)h+=`<div class="exnote">${esc(e.setup)}</div>`}
@@ -405,11 +419,11 @@ function chartSvg(pts){
 }
 function viewProgress(){
   const counts=new Map();
-  for(const w of logged())for(const e of w.exercises)if(isDone(e)){const k=key(e.name);if(!counts.has(k))counts.set(k,{name:e.name,n:0});counts.get(k).n++}
+  for(const w of logged())for(const e of w.exercises)if(e.sets.some(s=>s.done&&(s.w!=null||s.r!=null))){const k=key(e.name);if(!counts.has(k))counts.set(k,{name:e.name,n:0});counts.get(k).n++}
   const list=[...counts.values()].sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name));
   let h='';
   if(!list.length)h+=`<section class="card"><h2>Nothing to chart yet</h2><div class="muted">Once a machine has been ticked off, its weight is charted here day by day.</div></section>`;
-  else{
+  else try{
     if(!progEx||!counts.has(key(progEx)))progEx=list[0].name;
     const ss=sessions(progEx).reverse(),weighted=ss.some(s=>s.sets.some(x=>x.w));
     const pts=ss.map(s=>({d:s.w.date,v:Math.max(...s.sets.map(x=>weighted?(x.w||0):(x.r||0)))}));
@@ -423,7 +437,7 @@ function viewProgress(){
     h+=`<section class="card"><h2>Best weights</h2><table><thead><tr><th>Machine</th><th class="r">Best</th><th class="r">When</th></tr></thead><tbody>`;
     for(const l of list){const b=bestSet(l.name);if(b)h+=`<tr><td>${esc(l.name)}</td><td class="r"><b>${esc(setText(b.set))}</b></td><td class="r muted">${esc(shortD(b.date))}</td></tr>`}
     h+=`</tbody></table></section>`;
-  }
+  }catch(err){h=`<section class="card"><h2>Chart unavailable</h2><div class="muted">The chart couldn't be drawn. Your log is not affected.</div></section>`}
   h+=`<section class="card"><h2>Settings</h2>
     <div class="row"><span class="grow">Weight unit</span><div class="seg">${['lb','kg'].map(u=>`<button type="button" data-act="unit" data-v="${u}" aria-pressed="${S.unit===u}">${u}</button>`).join('')}</div></div>
     <div class="row"><label class="grow" for="restsel">Rest timer</label><select class="field" id="restsel" style="width:auto;min-width:112px">${RESTS.map(r=>`<option value="${r}"${S.rest===r?' selected':''}>${r?mmss(r):'Off'}</option>`).join('')}</select></div></section>
@@ -431,11 +445,12 @@ function viewProgress(){
     <div class="muted small">Your log is saved only on this phone. A backup is a file: tap Save a backup, then choose Save to Files. Restore reads that file back, on this phone or a new one.</div>
     <div class="small"><b>${S.lastBackup?'Last backup '+esc(longD(ymd(new Date(S.lastBackup)))):'No backup saved yet'}</b>${notBackedUp()?' · '+notBackedUp()+(notBackedUp()===1?' gym day':' gym days')+' since':''}</div>
     <div class="row"><button class="btn grow" type="button" data-act="backup">Save a backup</button><button class="btn grow" type="button" data-act="restore">Restore</button></div>
-    <div class="muted small">On iPhone: open this page in Safari, tap Share, then Add to Home Screen. It opens like an app, works without signal, and Safari won't clear the log.</div></section>`;
+    <div class="muted small">On iPhone: open this page in Safari, tap Share, then Add to Home Screen. It opens like an app, works without signal, and Safari won't clear the log.</div>
+    <div class="muted small">The Home Screen app keeps its own log, separate from the Safari tab. To move a log across, save a backup in one and restore it in the other.</div></section>`;
   return h;
 }
 function render(){
-  dirty=false;
+  dirty=false;draft=null;shownDay=today(); // today's unsaved list is rebuilt from the saved days on every draw
   $('view').innerHTML=tab==='log'?viewLog():tab==='history'?viewHistory():viewProgress();
   document.querySelectorAll('nav button').forEach(b=>b.dataset.tab===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));
   const have=new Set(current().exercises.map(e=>key(e.name))),names=new Map();
@@ -450,7 +465,13 @@ document.addEventListener('focusout',()=>setTimeout(()=>{if(dirty&&!typing())ren
 // ---------- events ----------
 document.addEventListener('input',ev=>{
   const t=ev.target,w=current();let m;
-  if(t.id==='wdate'){if(editId&&/^\d{4}-\d{2}-\d{2}$/.test(t.value))w.date=t.value;else return}
+  if(t.id==='pastdate'){pastDate=t.value;return}
+  if(t.id==='wdate'){
+    if(!editId||!/^\d{4}-\d{2}-\d{2}$/.test(t.value))return;
+    if(t.value>today()){toast("A gym day can't be in the future");t.value=w.date;return}
+    if(all().some(x=>x.id!==w.id&&x.date===t.value)){toast('Another day is already saved on that date');t.value=w.date;return}
+    w.date=t.value;
+  }
   else if((m=/^([wrn])-(\d+)$/.exec(t.id))){const e=w.exercises[m[2]];if(!e)return;
     if(m[1]==='n')e.setup=t.value.slice(0,200);else e.sets[0][m[1]]=numOrNull(t.value);dirty=true}
   else return;
@@ -476,10 +497,7 @@ function armed(btn,label){ // two-tap confirm for destructive buttons
   btn.dataset.arm='1';btn.dataset.label=btn.textContent;btn.textContent=label;
   setTimeout(()=>{if(btn.isConnected){btn.dataset.arm='0';btn.textContent=btn.dataset.label}},3000);return false;
 }
-function leaveEdit(){ // a past day with nothing ticked is not worth keeping
-  const w=editId&&S.workouts[editId];if(w&&!doneCount(w)&&w.date!==today())remove(w.id);
-  editId=null;
-}
+function leaveEdit(){editId=null;fresh=null} // a past day that was added but never changed is simply dropped; saved days are never deleted here
 document.addEventListener('click',ev=>{
   const tb=ev.target.closest('[data-tab]');
   if(tb){leaveEdit();tab=tb.dataset.tab;render();window.scrollTo(0,0);return}
@@ -494,7 +512,11 @@ document.addEventListener('click',ev=>{
     case 'del-m':if(armed(b,'Tap again to remove')){w.exercises.splice(i,1);openRow=null;save(w);render()}break;
     case 'add-m':addMachine();break;
     case 'done-edit':leaveEdit();tab='history';render();window.scrollTo(0,0);break;
-    case 'add-past':{const d=new Date();d.setDate(d.getDate()-1);const nw=makeDay(uid(),ymd(d),latest());save(nw);editId=nw.id;tab='log';openRow=null;render();window.scrollTo(0,0);break}
+    case 'add-past':{const d=($('pastdate')||{}).value||'';
+      if(!/^\d{4}-\d{2}-\d{2}$/.test(d)||d>today()){toast('Pick a date that is today or earlier');break}
+      const have=all().filter(x=>x.date===d).sort(byNewest)[0];fresh=null;editId=null; // one day per date: open the saved one rather than make a second
+      if(d!==today()){if(have){editId=have.id;toast('That day is already saved. You can edit it here.')}else{fresh=listFor(uid(),d);editId=fresh.id}}
+      pastDate='';tab='log';openRow=null;render();window.scrollTo(0,0);break}
     case 'toggle':openHist=openHist===id?null:id;render();break;
     case 'edit':editId=id;tab='log';openRow=null;render();window.scrollTo(0,0);break;
     case 'delete':if(armed(b,'Tap again to delete')){remove(id);render();toast('Day deleted')}break;
@@ -512,11 +534,18 @@ document.addEventListener('click',ev=>{
 // on iPhone the share sheet opens and he picks Save to Files.
 function backup(){
   const name='gym-log-backup-'+today()+'.json';
-  const file=new File([JSON.stringify({app:'gym-log',saved:new Date().toISOString(),unit:S.unit,rest:S.rest,workouts:S.workouts},null,1)],name,{type:'application/json'});
+  const file=new File([JSON.stringify({app:'gym-log',saved:new Date().toISOString(),v:S.v,unit:S.unit,rest:S.rest,retired:S.retired,workouts:S.workouts},null,1)],name,{type:'application/json'});
   const saved=t=>{S.lastBackup=Date.now();persistLocal();render();toast(t)};
-  if(navigator.canShare&&navigator.canShare({files:[file]})){navigator.share({files:[file],title:'Gym log backup'}).then(()=>saved('Backup saved')).catch(()=>{});return}
-  const a=document.createElement('a'),url=URL.createObjectURL(file);a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
-  setTimeout(()=>URL.revokeObjectURL(url),2000);saved('Backup saved to your downloads');
+  const download=t=>{
+    const a=document.createElement('a'),url=URL.createObjectURL(file);a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),2000);saved(t);
+  };
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    // AbortError is him closing the share sheet; anything else is a real failure, so save the file the plain way
+    navigator.share({files:[file],title:'Gym log backup'}).then(()=>saved('Backup saved'),err=>{if(!err||err.name!=='AbortError')download("Sharing didn't work, so the backup went to your downloads")});
+    return;
+  }
+  download('Backup saved to your downloads');
 }
 // gym days changed since the last backup (the built-in starting day doesn't count)
 const notBackedUp=()=>all().filter(w=>doneCount(w)&&(w.updated||0)>Math.max(S.lastBackup||0,1)).length;
@@ -524,15 +553,35 @@ const notBackedUp=()=>all().filter(w=>doneCount(w)&&(w.updated||0)>Math.max(S.la
 $('restore').addEventListener('change',async ev=>{
   const f=ev.target.files[0];ev.target.value='';if(!f)return;
   try{
-    const d=JSON.parse(await f.text());if(!d||typeof d.workouts!=='object'||!d.workouts)throw new Error('not a backup');let n=0;
+    const d=JSON.parse(await f.text());
+    if(!d||typeof d!=='object'||!d.workouts||typeof d.workouts!=='object'||Array.isArray(d.workouts))throw new Error('not a backup');
+    const took=[];
     for(const [id,w] of Object.entries(d.workouts)){
-      if(id==='__proto__'||!/^[\w.~:@+-]{1,80}$/.test(id)||!w||typeof w!=='object')continue;
-      const nw=Object.assign(normalize(w),{id}),old=S.workouts[id];
-      if(!old||(nw.updated||0)>=(old.updated||0)){S.workouts[id]=nw;n++}
+      if(id==='__proto__'||!/^[\w.~:@+-]{1,80}$/.test(id))continue;
+      if(!w||typeof w!=='object'||Array.isArray(w)||!Array.isArray(w.exercises)||!/^\d{4}-\d{2}-\d{2}$/.test(w.date))continue; // not a day
+      const nw=Object.assign(normalize(w),{id}),old=S.workouts[id]||all().find(x=>x.date===nw.date); // the same day here, by id or by date
+      if(old&&old.updated>nw.updated)continue;                                                       // this phone's copy is newer
+      if(old)delete S.workouts[old.id];
+      S.workouts[id]=nw;took.push(nw);
     }
-    persistLocal();draft=null;render();toast('Restored '+n+(n===1?' day':' days'));
+    if((+d.v||1)<2)upgradeDays(took);
+    if(d.unit==='lb'||d.unit==='kg')S.unit=d.unit;
+    if(RESTS.includes(d.rest))S.rest=d.rest;
+    if(Array.isArray(d.retired))for(const k of d.retired)if(typeof k==='string'&&k&&!S.retired.includes(key(k)))S.retired.push(key(k).slice(0,60));
+    const when=Date.parse(d.saved);if(isFinite(when))S.lastBackup=Math.max(S.lastBackup||0,Math.min(when,Date.now())); // what came from the file is already backed up
+    const n=took.length;persistLocal();editId=null;fresh=null;render();toast('Restored '+n+(n===1?' day':' days'));
   }catch(e){toast("That file isn't a Gym log backup")}
 });
+// Version 2 of the saved data, applied to days saved or backed up by version 1.
+function upgradeDays(days){
+  // The plain Leg press is off the list; the wide and narrow ones stay. Days where he did it keep it in History.
+  // Leg machines go up 5 lb at a time. These two had their next step worked out with 2.5 lb, so move them to the 5 lb step.
+  const fix={'leg press, wide':[177.5,180],'leg press, narrow':[172.5,175]};
+  for(const w of days){
+    w.exercises=w.exercises.filter(e=>key(e.name)!=='leg press'||isDone(e));
+    for(const e of w.exercises){const f=fix[key(e.name)];if(f&&!isDone(e)&&e.sets[0].w===f[0])e.sets[0].w=f[1]}
+  }
+}
 function tick(){
   const el=$('rest'),left=restEnd-Date.now();
   if(restEnd&&left>0){el.hidden=false;$('restNum').textContent=mmss(Math.ceil(left/1000));$('restLabel').textContent='Rest'}
@@ -548,17 +597,17 @@ if(!Array.isArray(S.retired))S.retired=[];
 for(const id of Object.keys(S.workouts))S.workouts[id]=Object.assign(normalize(S.workouts[id]),{id});
 // One-time changes to a log saved by an earlier version of the app.
 if((S.v||1)<2){
-  // The plain Leg press is off the list; the wide and narrow ones stay. Days where he did it keep it in History.
   if(!S.retired.includes('leg press'))S.retired.push('leg press');
-  // Leg machines go up 5 lb at a time. These two had their next step worked out with 2.5 lb, so move them to the 5 lb step.
-  const fix={'leg press, wide':[177.5,180],'leg press, narrow':[172.5,175]};
-  for(const w of all()){
-    w.exercises=w.exercises.filter(e=>key(e.name)!=='leg press'||isDone(e));
-    for(const e of w.exercises){const f=fix[key(e.name)];if(f&&!isDone(e)&&e.sets[0].w===f[0])e.sets[0].w=f[1]}
-  }
-  S.v=2;persistLocal();
+  upgradeDays(all());S.v=2;persistLocal();
 }
 render();
+// The app can sit open in the background for days. When it comes back on a new date, load it again:
+// that shows today's list and picks up a new version of the app. Everything he changed is already saved.
+function wake(){
+  if(document.visibilityState!=='visible'||today()===shownDay||typing())return;
+  if(restEnd||navigator.onLine===false){leaveEdit();render()}else location.reload();
+}
+document.addEventListener('visibilitychange',wake);window.addEventListener('pageshow',wake);window.addEventListener('focus',wake);setInterval(wake,30000);
 // the service worker keeps a copy of the page so it opens with no signal
 if('serviceWorker' in navigator&&(location.protocol==='https:'||location.hostname==='localhost'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
